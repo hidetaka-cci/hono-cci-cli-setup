@@ -1,9 +1,76 @@
 import { Hono } from 'hono'
+import { bearerAuth } from 'hono/bearer-auth'
+import { HTTPException } from 'hono/http-exception'
+import { z } from 'zod'
+import { type TodoStore, ValidationError } from './store.js'
 
-const app = new Hono()
-
-app.get('/', (c) => {
-  return c.text('Hello Hono!')
+const createSchema = z.object({
+  title: z.string(),
+  dueDate: z.string().optional(),
+})
+const patchSchema = z.object({
+  title: z.string().optional(),
+  done: z.boolean().optional(),
+  dueDate: z.string().nullable().optional(),
 })
 
-export default app
+export function createApp(
+  store: TodoStore,
+  opts: {
+    token: string // /api/* static bearer
+    auth0: { domain: string; audience: string } // /mcp JWT
+    publicBaseUrl: string // public origin, no trailing slash; used in the metadata and WWW-Authenticate
+    today?: () => string // YYYY-MM-DD, default: UTC date; tests fix it
+  },
+): Hono {
+  const app = new Hono()
+  app.get('/', (c) => c.text('Hello Hono!'))
+  app.onError((err, c) => {
+    if (err instanceof HTTPException) return err.getResponse()
+    if (err instanceof ValidationError)
+      return c.json({ error: err.message }, 400)
+    return c.json({ error: 'internal error' }, 500)
+  })
+  app.use('/api/*', bearerAuth({ token: opts.token }))
+
+  app.post('/api/todos', async (c) => {
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch (e) {
+      return c.json(
+        { error: e instanceof Error ? e.message : 'invalid JSON' },
+        400,
+      )
+    }
+    const parsed = createSchema.safeParse(body)
+    if (!parsed.success) return c.json({ error: parsed.error.message }, 400)
+    return c.json(store.add(parsed.data), 201)
+  })
+
+  app.get('/api/todos', (c) => c.json(store.list()))
+
+  app.patch('/api/todos/:id', async (c) => {
+    let body: unknown
+    try {
+      body = await c.req.json()
+    } catch (e) {
+      return c.json(
+        { error: e instanceof Error ? e.message : 'invalid JSON' },
+        400,
+      )
+    }
+    const parsed = patchSchema.safeParse(body)
+    if (!parsed.success) return c.json({ error: parsed.error.message }, 400)
+    const todo = store.update(c.req.param('id'), parsed.data)
+    return todo ? c.json(todo) : c.json({ error: 'todo not found' }, 404)
+  })
+
+  app.delete('/api/todos/:id', (c) =>
+    store.remove(c.req.param('id'))
+      ? c.body(null, 204)
+      : c.json({ error: 'todo not found' }, 404),
+  )
+
+  return app
+}

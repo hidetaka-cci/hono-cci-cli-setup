@@ -454,6 +454,49 @@ describe('/mcp', () => {
       expect(store.list()).toEqual([])
     })
 
+    const header = `Bearer resource_metadata="${opts.publicBaseUrl}/.well-known/oauth-protected-resource"`
+
+    it.each([
+      ['missing', async () => undefined],
+      ['not a JWT', async () => 'garbage'],
+      ['expired', async () => token({ exp: now() - 60 })],
+      [
+        'wrong audience',
+        async () => token({ aud: 'https://other.example.com' }),
+      ],
+      ['wrong issuer', async () => token({ iss: 'https://evil.auth0.com/' })],
+      ['the TODO_API_TOKEN', async () => 's3cret'],
+    ])(
+      'the 401 for %s carries WWW-Authenticate with the metadata URL',
+      async (_n, make) => {
+        const { res } = await rpc('tools/list', {}, await make())
+        expect(res.status).toBe(401)
+        expect(res.headers.get('www-authenticate')).toBe(header)
+      },
+    )
+
+    it('a 200 from /mcp has no WWW-Authenticate', async () => {
+      const { res } = await rpc('tools/list', {}, await token())
+      expect(res.headers.get('www-authenticate')).toBeNull()
+    })
+
+    describe('GET /.well-known/oauth-protected-resource', () => {
+      it('returns the RFC 9728 body with no token', async () => {
+        const res = await app.request('/.well-known/oauth-protected-resource')
+        expect(res.status).toBe(200)
+        expect(res.headers.get('content-type')).toContain('application/json')
+        expect(await res.json()).toEqual({
+          resource: 'https://todo.example.com/mcp',
+          authorization_servers: ['https://acme.auth0.com/'],
+          bearer_methods_supported: ['header'],
+        })
+      })
+      it('/api still needs its token and the UI none', async () => {
+        expect((await app.request('/api/todos')).status).toBe(401)
+        expect((await app.request('/')).status).toBe(200)
+      })
+    })
+
     it('/api and the UI are unaffected by the JWT guard', async () => {
       expect((await app.request('/api/todos')).status).toBe(401)
       expect((await app.request('/')).status).toBe(200)

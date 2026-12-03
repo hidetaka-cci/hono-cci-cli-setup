@@ -106,6 +106,16 @@ export function createApp(
       : c.json({ error: 'todo not found' }, 404),
   )
 
+  const metadataUrl = `${opts.publicBaseUrl}/.well-known/oauth-protected-resource`
+  // registered before jwk so it wraps it and overwrites jwk's own 401 header
+  app.use('/mcp', async (c, next) => {
+    await next()
+    if (c.res.status === 401)
+      c.res.headers.set(
+        'WWW-Authenticate',
+        `Bearer resource_metadata="${metadataUrl}"`,
+      )
+  })
   app.use(
     '/mcp',
     jwk({
@@ -115,6 +125,13 @@ export function createApp(
         iss: `https://${opts.auth0.domain}/`,
         aud: opts.auth0.audience,
       },
+    }),
+  )
+  app.get('/.well-known/oauth-protected-resource', (c) =>
+    c.json({
+      resource: `${opts.publicBaseUrl}/mcp`,
+      authorization_servers: [`https://${opts.auth0.domain}/`],
+      bearer_methods_supported: ['header'],
     }),
   )
   app.all('/mcp', async (c) => {

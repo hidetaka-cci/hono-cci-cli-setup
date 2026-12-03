@@ -4,10 +4,20 @@
 
 ```sh
 pnpm install
-TODO_API_TOKEN=s3cret pnpm dev
+TODO_API_TOKEN=s3cret AUTH0_DOMAIN=acme.auth0.com AUTH0_AUDIENCE=https://todo.example.com/mcp \
+  PUBLIC_BASE_URL=http://localhost:3000 pnpm dev
 ```
 
 Serves on http://localhost:3000.
+
+### Environment variables
+
+All four are required; the server exits at startup if one is unset or empty.
+
+- `TODO_API_TOKEN` – static bearer token for `/api/*`.
+- `AUTH0_DOMAIN` – Auth0 tenant domain (e.g. `acme.auth0.com`); `/mcp` JWTs are verified against `https://<domain>/.well-known/jwks.json` with issuer `https://<domain>/`.
+- `AUTH0_AUDIENCE` – the audience `/mcp` access tokens must carry (e.g. `https://todo.example.com/mcp`).
+- `PUBLIC_BASE_URL` – public origin of this server, with no trailing slash (e.g. `https://todo.example.com`). Used verbatim in `GET /.well-known/oauth-protected-resource` and in the `WWW-Authenticate` header of `/mcp` 401 responses.
 
 ## Web UI
 

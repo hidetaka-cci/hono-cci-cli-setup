@@ -1,7 +1,10 @@
+import { StreamableHTTPTransport } from '@hono/mcp'
 import { Hono } from 'hono'
 import { bearerAuth } from 'hono/bearer-auth'
 import { HTTPException } from 'hono/http-exception'
+import { jwk } from 'hono/jwk'
 import { z } from 'zod'
+import { buildMcpServer } from './mcp.js'
 import { type TodoStore, ValidationError } from './store.js'
 import { TodoPage } from './ui.js'
 
@@ -102,6 +105,24 @@ export function createApp(
       ? c.body(null, 204)
       : c.json({ error: 'todo not found' }, 404),
   )
+
+  app.use(
+    '/mcp',
+    jwk({
+      jwks_uri: `https://${opts.auth0.domain}/.well-known/jwks.json`,
+      alg: ['RS256'],
+      verification: {
+        iss: `https://${opts.auth0.domain}/`,
+        aud: opts.auth0.audience,
+      },
+    }),
+  )
+  app.all('/mcp', async (c) => {
+    const server = buildMcpServer(store) // stateless: new server and transport per request
+    const transport = new StreamableHTTPTransport({ enableJsonResponse: true })
+    await server.connect(transport)
+    return transport.handleRequest(c)
+  })
 
   return app
 }

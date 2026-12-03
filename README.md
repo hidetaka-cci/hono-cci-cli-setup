@@ -33,3 +33,14 @@ curl -X POST localhost:3000/api/todos \
   -d '{"title":"buy milk","dueDate":"2026-12-31"}'
 curl -H 'Authorization: Bearer s3cret' localhost:3000/api/todos
 ```
+
+## MCP
+
+`/mcp` is a stateless MCP server (Streamable HTTP). It needs an Auth0 access token (`Authorization: Bearer <JWT>`, RS256, issuer `https://<domain>/`, audience the configured audience); `TODO_API_TOKEN` is not accepted there.
+
+Tools:
+
+- `list_todos` – list todos
+- `add_todo` – `{ title, dueDate? }`
+- `update_todo` – `{ id, title?, done?, dueDate? }` (`dueDate: null` clears)
+- `delete_todo` – `{ id }`

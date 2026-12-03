@@ -1,4 +1,13 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { sign } from 'hono/jwt'
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { createApp } from './app.js'
 import { MemoryTodoStore } from './store.js'
 
@@ -302,5 +311,210 @@ describe('/api/todos', () => {
     })
     expect(d.status).toBe(404)
     expect(typeof (await d.json()).error).toBe('string')
+  })
+})
+
+describe('/mcp', () => {
+  const iss = `https://${opts.auth0.domain}/`
+  const jwksUrl = `${iss}.well-known/jwks.json`
+  const rsa = {
+    name: 'RSASSA-PKCS1-v1_5',
+    modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]),
+    hash: 'SHA-256',
+  }
+  let privateJwk: JsonWebKey
+  const realFetch = globalThis.fetch
+
+  beforeAll(async () => {
+    const pair = await crypto.subtle.generateKey(rsa, true, ['sign', 'verify'])
+    // hono's sign() puts privateKey.kid into the JWT header
+    privateJwk = {
+      ...(await crypto.subtle.exportKey('jwk', pair.privateKey)),
+      kid: 'k1',
+    }
+    const publicJwk = {
+      ...(await crypto.subtle.exportKey('jwk', pair.publicKey)),
+      kid: 'k1',
+      alg: 'RS256',
+      use: 'sig',
+    }
+    vi.stubGlobal(
+      'fetch',
+      async (input: RequestInfo | URL, init?: RequestInit) =>
+        String(input instanceof Request ? input.url : input) === jwksUrl
+          ? Response.json({ keys: [publicJwk] })
+          : realFetch(input, init),
+    )
+  })
+  afterAll(() => vi.unstubAllGlobals())
+
+  const now = () => Math.floor(Date.now() / 1000)
+  const token = (over: Record<string, unknown> = {}) =>
+    sign(
+      {
+        iss,
+        aud: opts.auth0.audience,
+        sub: 'u1',
+        iat: now(),
+        exp: now() + 300,
+        ...over,
+      },
+      privateJwk as never,
+      'RS256',
+    )
+
+  const rpc = async (method: string, params: unknown, bearer?: string) => {
+    const res = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    })
+    const text = await res.text()
+    const data = res.headers.get('content-type')?.includes('event-stream')
+      ? text
+          .split('\n')
+          .find((l) => l.startsWith('data: '))
+          ?.slice(6)
+      : text
+    let body:
+      | {
+          result: {
+            tools: { name: string }[]
+            content: { text: string }[]
+            isError?: boolean
+          }
+        }
+      | undefined
+    try {
+      body = data ? JSON.parse(data) : undefined
+    } catch {
+      body = undefined // non-JSON (e.g. a 401 'Unauthorized' body)
+    }
+    return { res, body }
+  }
+  const call = async (name: string, args: unknown) => {
+    const { body } = await rpc(
+      'tools/call',
+      { name, arguments: args },
+      await token(),
+    )
+    return {
+      ...body.result,
+      json: () => JSON.parse(body.result.content[0].text),
+    }
+  }
+
+  describe('/mcp auth', () => {
+    const attempt = (bearer?: string) =>
+      rpc('tools/call', { name: 'add_todo', arguments: { title: 'x' } }, bearer)
+
+    it('a valid JWT runs the tools', async () => {
+      const { res, body } = await rpc('tools/list', {}, await token())
+      expect(res.status).toBe(200)
+      expect(
+        body.result.tools.map((t: { name: string }) => t.name).sort(),
+      ).toEqual(['add_todo', 'delete_todo', 'list_todos', 'update_todo'])
+    })
+
+    it.each([
+      ['missing', async () => undefined],
+      ['not a JWT', async () => 'garbage'],
+      ['expired', async () => token({ exp: now() - 60 })],
+      [
+        'wrong audience',
+        async () => token({ aud: 'https://other.example.com' }),
+      ],
+      ['wrong issuer', async () => token({ iss: 'https://evil.auth0.com/' })],
+      ['the TODO_API_TOKEN', async () => 's3cret'],
+    ])('401 for %s and the store is untouched', async (_n, make) => {
+      const { res } = await attempt(await make())
+      expect(res.status).toBe(401)
+      expect(store.list()).toEqual([])
+    })
+
+    it('401 for a JWT signed by another key', async () => {
+      const other = await crypto.subtle.generateKey(rsa, true, [
+        'sign',
+        'verify',
+      ])
+      const bad = await sign(
+        { iss, aud: opts.auth0.audience, exp: now() + 300 },
+        {
+          ...(await crypto.subtle.exportKey('jwk', other.privateKey)),
+          kid: 'k1',
+        } as never,
+        'RS256',
+      )
+      expect((await attempt(bad)).res.status).toBe(401)
+      expect(store.list()).toEqual([])
+    })
+
+    it('/api and the UI are unaffected by the JWT guard', async () => {
+      expect((await app.request('/api/todos')).status).toBe(401)
+      expect((await app.request('/')).status).toBe(200)
+    })
+  })
+
+  describe('/mcp tools', () => {
+    it('add_todo with a dueDate, then list_todos', async () => {
+      const added = await call('add_todo', {
+        title: 'milk',
+        dueDate: '2026-12-01',
+      })
+      expect(added.isError).toBeFalsy()
+      expect(added.json()).toMatchObject({
+        title: 'milk',
+        done: false,
+        dueDate: '2026-12-01',
+      })
+      expect((await call('list_todos', {})).json()).toEqual(store.list())
+    })
+    it('add_todo without a dueDate has no dueDate key', async () => {
+      expect('dueDate' in (await call('add_todo', { title: 'a' })).json()).toBe(
+        false,
+      )
+    })
+    it('update_todo sets done, keeps dueDate, and null clears it', async () => {
+      const t = store.add({ title: 'a', dueDate: '2026-12-01' })
+      expect(
+        (await call('update_todo', { id: t.id, done: true })).json(),
+      ).toMatchObject({ done: true, dueDate: '2026-12-01' })
+      expect(
+        'dueDate' in
+          (await call('update_todo', { id: t.id, dueDate: null })).json(),
+      ).toBe(false)
+    })
+    it('delete_todo removes it', async () => {
+      const t = store.add({ title: 'a' })
+      expect((await call('delete_todo', { id: t.id })).isError).toBeFalsy()
+      expect(store.list()).toEqual([])
+    })
+    it.each(['update_todo', 'delete_todo'])(
+      '%s with a missing id is an isError result',
+      async (name) => {
+        const r = await call(name, { id: 'nope', done: true })
+        expect(r.isError).toBe(true)
+      },
+    )
+    it('an invalid dueDate string is an isError result and the store is unchanged', async () => {
+      const t = store.add({ title: 'a', dueDate: '2026-12-31' })
+      const before = store.list()
+      expect(
+        (await call('add_todo', { title: 'x', dueDate: '2026-02-30' })).isError,
+      ).toBe(true)
+      expect(
+        (await call('update_todo', { id: t.id, dueDate: '12/31/2026' }))
+          .isError,
+      ).toBe(true)
+      expect(store.list()).toEqual(before)
+    })
+    it('an empty title is an isError result', async () => {
+      expect((await call('add_todo', { title: '' })).isError).toBe(true)
+    })
   })
 })

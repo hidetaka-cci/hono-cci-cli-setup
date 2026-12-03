@@ -2,9 +2,9 @@
   "name": "hono-cci-cli-setup",
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "build": "tsc",
-    "start": "node dist/index.js",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "build": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "biome lint .",
@@ -12,14 +12,13 @@
     "check": "biome check --write ."
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.1",
     "hono": "^4.13.2"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.9",
     "@types/node": "^26.1.1",
-    "tsx": "^4.23.0",
     "typescript": "^7.0.2",
-    "vitest": "^4.1.10"
+    "vitest": "^4.1.10",
+    "wrangler": "^4.170.0"
   }
 }

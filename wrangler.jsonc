@@ -1,0 +1,5 @@
+{
+  "name": "hono-cci-cli-setup",
+  "main": "src/app.ts",
+  "compatibility_date": "2026-11-01"
+}

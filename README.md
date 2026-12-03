@@ -1,8 +1,10 @@
 ```
-npm install
-npm run dev
+pnpm install
+pnpm dev
 ```
 
+`pnpm dev` runs `wrangler dev`; the listening port is shown in wrangler's output.
+
 ```
-open http://localhost:3000
+pnpm deploy
 ```

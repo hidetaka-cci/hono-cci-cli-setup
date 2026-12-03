@@ -1,9 +1,18 @@
 import { Hono } from 'hono'
 
-const app = new Hono()
+export type Bindings = {
+  CIRCLECI_WEBHOOK_SECRET?: string
+  BACKLOG_SPACE?: string
+  BACKLOG_API_KEY?: string
+  BACKLOG_WEBHOOK_SECRET?: string
+  CIRCLECI_API_TOKEN?: string
+  CIRCLECI_PROJECT_SLUG?: string
+}
 
-app.get('/', (c) => {
-  return c.text('Hello Hono!')
-})
+export function createApp() {
+  const app = new Hono<{ Bindings: Bindings }>()
+  app.get('/', (c) => c.text('Hello Hono!'))
+  return app
+}
 
-export default app
+export default createApp()

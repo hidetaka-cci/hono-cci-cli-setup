@@ -1,5 +1,9 @@
 import { serve } from '@hono/node-server'
-import app from './app.js'
+import { createApp } from './app.js'
+import { readConfig } from './config.js'
+import { MemoryTodoStore } from './store.js'
+
+const app = createApp(new MemoryTodoStore(), readConfig(process.env))
 
 serve(
   {

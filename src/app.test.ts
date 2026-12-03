@@ -31,11 +31,159 @@ const patch = (id: string, body: unknown) =>
     body: JSON.stringify(body),
   })
 
-describe('GET /', () => {
-  it('returns Hello Hono!', async () => {
+const form = (data: Record<string, string>) => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+  body: new URLSearchParams(data).toString(),
+})
+
+describe('Web UI', () => {
+  it('needs no token and renders the Ionic head tags and layout', async () => {
     const res = await app.request('/')
     expect(res.status).toBe(200)
-    expect(await res.text()).toBe('Hello Hono!')
+    expect(res.headers.get('content-type')).toContain('text/html')
+    const html = await res.text()
+    const cdn = 'https://cdn.jsdelivr.net/npm/@ionic/core@9.0.15'
+    expect(html).toMatch(
+      new RegExp(
+        `<script[^>]*type="module"[^>]*src="${cdn}/dist/ionic/ionic.esm.js"`,
+      ),
+    )
+    expect(html).toMatch(
+      new RegExp(`<script[^>]*nomodule[^>]*src="${cdn}/dist/ionic/ionic.js"`),
+    )
+    expect(html).toMatch(
+      new RegExp(
+        `<link[^>]*rel="stylesheet"[^>]*href="${cdn}/css/ionic.bundle.css"`,
+      ),
+    )
+    for (const tag of [
+      'ion-app',
+      'ion-header',
+      'ion-toolbar',
+      'ion-title',
+      'ion-content',
+      'ion-list',
+    ]) {
+      expect(html).toContain(`<${tag}`)
+    }
+  })
+
+  it('renders one ion-item with ion-label per todo, escaping the title', async () => {
+    store.add({ title: '<script>alert(1)</script>' })
+    store.add({ title: 'second' })
+    const html = await (await app.request('/')).text()
+    expect(html.match(/<ion-item/g)).toHaveLength(2)
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(html).not.toContain('<script>alert(1)')
+    expect(html.indexOf('&lt;script&gt;')).toBeLessThan(html.indexOf('second'))
+  })
+
+  it('the add form posts to /todos with ion-input, ion-datetime and a submit button', async () => {
+    const html = await (await app.request('/')).text()
+    expect(html).toMatch(/<form[^>]*method="post"[^>]*action="\/todos"/)
+    expect(html).toMatch(/<ion-input[^>]*name="title"/)
+    expect(html).toMatch(/<ion-datetime[^>]*name="dueDate"/)
+    expect(html).toMatch(/<ion-datetime[^>]*presentation="date"/)
+    expect(html).toMatch(/<ion-button[^>]*type="submit"/)
+  })
+
+  it('POST /todos adds a todo with a due date and redirects to / (303)', async () => {
+    const res = await app.request(
+      '/todos',
+      form({ title: 'milk', dueDate: '2026-12-31' }),
+    )
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toBe('/')
+    expect(store.list()).toMatchObject([
+      { title: 'milk', dueDate: '2026-12-31' },
+    ])
+  })
+
+  it.each([
+    ['missing', { title: 'a' }],
+    ['empty', { title: 'a', dueDate: '' }],
+  ])(
+    'POST /todos with a %s dueDate creates a todo without one',
+    async (_n, data) => {
+      expect((await app.request('/todos', form(data))).status).toBe(303)
+      expect('dueDate' in store.list()[0]).toBe(false)
+    },
+  )
+
+  it('POST /todos with an empty title is 400 and adds nothing; a bad dueDate too', async () => {
+    expect((await app.request('/todos', form({ title: '' }))).status).toBe(400)
+    expect(
+      (await app.request('/todos', form({ title: 'a', dueDate: '2026-02-30' })))
+        .status,
+    ).toBe(400)
+    expect(store.list()).toEqual([])
+  })
+
+  it('shows the due date', async () => {
+    store.add({ title: 'milk', dueDate: '2026-12-31' })
+    expect(await (await app.request('/')).text()).toContain('due 2026-12-31')
+  })
+
+  it('toggle form flips done on the server whatever the form posts, then redirects', async () => {
+    const t = store.add({ title: 'a' })
+    const html = await (await app.request('/')).text()
+    expect(html).toMatch(
+      new RegExp(`<form[^>]*method="post"[^>]*action="/todos/${t.id}/toggle"`),
+    )
+    expect(html).toMatch(/<ion-checkbox[^>]*disabled/)
+    const r1 = await app.request(`/todos/${t.id}/toggle`, form({ done: 'on' }))
+    expect(r1.status).toBe(303)
+    expect(r1.headers.get('location')).toBe('/')
+    expect(store.list()[0].done).toBe(true)
+    await app.request(`/todos/${t.id}/toggle`, form({ done: 'on' }))
+    expect(store.list()[0].done).toBe(false)
+    await app.request(`/todos/${t.id}/toggle`, { method: 'POST' })
+    expect(store.list()[0].done).toBe(true)
+    expect(await (await app.request('/')).text()).toMatch(
+      /<ion-checkbox[^>]*checked/,
+    )
+  })
+
+  it('delete form removes the todo and redirects', async () => {
+    const t = store.add({ title: 'a' })
+    expect(await (await app.request('/')).text()).toContain(
+      `action="/todos/${t.id}/delete"`,
+    )
+    const res = await app.request(`/todos/${t.id}/delete`, { method: 'POST' })
+    expect(res.status).toBe(303)
+    expect(store.list()).toEqual([])
+  })
+
+  it('toggle and delete of a missing id are 404', async () => {
+    expect(
+      (await app.request('/todos/nope/toggle', { method: 'POST' })).status,
+    ).toBe(404)
+    expect(
+      (await app.request('/todos/nope/delete', { method: 'POST' })).status,
+    ).toBe(404)
+  })
+
+  describe('overdue badge (today is fixed at 2026-12-03)', () => {
+    const badge = '<ion-badge color="danger">overdue</ion-badge>'
+    it('shows for a past due, not-done todo', async () => {
+      store.add({ title: 'a', dueDate: '2026-12-02' })
+      expect(await (await app.request('/')).text()).toContain(badge)
+    })
+    it.each([
+      ['due today', () => store.add({ title: 'a', dueDate: '2026-12-03' })],
+      ['no due date', () => store.add({ title: 'a' })],
+      [
+        'done',
+        () => {
+          const t = store.add({ title: 'a', dueDate: '2026-12-02' })
+          store.update(t.id, { done: true })
+        },
+      ],
+    ])('does not show when %s', async (_n, setup) => {
+      setup()
+      expect(await (await app.request('/')).text()).not.toContain('overdue')
+    })
   })
 })
 

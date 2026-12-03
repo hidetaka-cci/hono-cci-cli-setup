@@ -3,6 +3,7 @@ import { bearerAuth } from 'hono/bearer-auth'
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { type TodoStore, ValidationError } from './store.js'
+import { TodoPage } from './ui.js'
 
 const createSchema = z.object({
   title: z.string(),
@@ -24,7 +25,6 @@ export function createApp(
   },
 ): Hono {
   const app = new Hono()
-  app.get('/', (c) => c.text('Hello Hono!'))
   app.onError((err, c) => {
     if (err instanceof HTTPException) return err.getResponse()
     if (err instanceof ValidationError)
@@ -32,6 +32,37 @@ export function createApp(
     return c.json({ error: 'internal error' }, 500)
   })
   app.use('/api/*', bearerAuth({ token: opts.token }))
+
+  const today = opts.today ?? (() => new Date().toISOString().slice(0, 10))
+  app.get('/', (c) => c.html(TodoPage({ todos: store.list(), today: today() })))
+  app.post('/todos', async (c) => {
+    const body = await c.req.parseBody()
+    const dueDate =
+      typeof body.dueDate === 'string' && body.dueDate !== ''
+        ? body.dueDate
+        : undefined
+    try {
+      store.add({
+        title: typeof body.title === 'string' ? body.title : '',
+        dueDate,
+      })
+    } catch (e) {
+      if (e instanceof ValidationError) return c.text(e.message, 400)
+      throw e
+    }
+    return c.redirect('/', 303)
+  })
+  app.post('/todos/:id/toggle', (c) => {
+    const todo = store.list().find((t) => t.id === c.req.param('id'))
+    if (!todo) return c.text('todo not found', 404)
+    store.update(todo.id, { done: !todo.done })
+    return c.redirect('/', 303)
+  })
+  app.post('/todos/:id/delete', (c) =>
+    store.remove(c.req.param('id'))
+      ? c.redirect('/', 303)
+      : c.text('todo not found', 404),
+  )
 
   app.post('/api/todos', async (c) => {
     let body: unknown

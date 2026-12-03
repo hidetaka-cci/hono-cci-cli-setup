@@ -7,7 +7,16 @@ pnpm install
 TODO_API_TOKEN=s3cret pnpm dev
 ```
 
-Serves on http://localhost:3000. `GET /` returns `Hello Hono!`.
+Serves on http://localhost:3000.
+
+## Web UI
+
+No token needed. Server-rendered Ionic page:
+
+- `GET /` lists the todos and the add form.
+- `POST /todos` (form: `title`, optional `dueDate` `YYYY-MM-DD`) adds a todo, then redirects (303) to `/`; 400 on invalid input.
+- `POST /todos/:id/toggle` flips `done`, then redirects; 404 if missing.
+- `POST /todos/:id/delete` removes the todo, then redirects; 404 if missing.
 
 ## REST API
 
